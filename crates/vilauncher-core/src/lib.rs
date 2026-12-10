@@ -18,6 +18,7 @@ pub mod launch;
 pub mod installer;
 pub mod serverping;
 pub mod skins;
+pub mod mirrors;
 pub mod servers;
 pub mod instances;
 pub mod anticheat;

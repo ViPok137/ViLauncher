@@ -15,6 +15,7 @@ use crate::error::{CoreError, Result};
 use crate::fsutil::{encode_url_path, with_suffix};
 use crate::java_runtime::{JavaProgressFn, JavaRuntime};
 use crate::launch::zip_tail_ok;
+use crate::servers::LoaderKind;
 use crate::sync::LoaderEntry;
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +45,8 @@ impl Default for InstallSources {
 /// Загрузчик модов: installer-jar берётся с GitHub (позже — с сервера), других зеркал нет.
 #[derive(Clone, Debug)]
 pub struct LoaderSource {
+    /// Вид загрузчика (из каталога серверов): определяет, как запускается installer.
+    pub kind: LoaderKind,
     /// Метка версии (например `21.1.172`) — по ней лаунчер понимает, что загрузчик обновился.
     pub version: String,
     pub installer_url: String,
@@ -55,6 +58,18 @@ impl LoaderSource {
     pub fn installer_file_name(&self) -> String {
         let name = self.installer_url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
         if name.is_empty() { "loader-installer.jar".to_string() } else { name.to_string() }
+    }
+
+    /// Вид загрузчика и версия из каталога серверов имеют приоритет над подсказками манифеста
+    /// (`loader` / `loaderVersion` в servers.json); пустые значения ничего не меняют.
+    pub fn with_catalog(mut self, kind: LoaderKind, version: Option<&str>) -> Self {
+        if kind != LoaderKind::Vanilla {
+            self.kind = kind;
+        }
+        if let Some(v) = version.map(str::trim).filter(|v| !v.is_empty()) {
+            self.version = v.to_string();
+        }
+        self
     }
 
     /// Собирает источник из раздела `loader` манифеста; `base` — корень репозитория/сервера.
@@ -69,7 +84,12 @@ impl LoaderSource {
             format!("{}/{}", base.trim_end_matches('/'), encode_url_path(installer))
         };
         let sha1 = entry.sha1.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let mut loader = Self { version: entry.version.clone().unwrap_or_default().trim().to_string(), installer_url: url, installer_sha1: sha1 };
+        let kind = match entry.kind.as_deref().map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+            Some("fabric") => LoaderKind::Fabric,
+            Some("forge") => LoaderKind::Forge,
+            _ => LoaderKind::NeoForge,
+        };
+        let mut loader = Self { kind, version: entry.version.clone().unwrap_or_default().trim().to_string(), installer_url: url, installer_sha1: sha1 };
         if loader.version.is_empty() {
             loader.version = loader.installer_file_name();
         }
@@ -271,7 +291,8 @@ pub fn find_loader_version_id(versions_dir: &Path, mc_version: &str, loader_vers
     let mut cands: Vec<(std::time::SystemTime, String, bool)> = Vec::new();
     for e in std::fs::read_dir(versions_dir).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !name.to_lowercase().contains("forge") {
+        let lower = name.to_lowercase();
+        if !(lower.contains("forge") || lower.contains("fabric")) {
             continue;
         }
         let json_path = e.path().join(format!("{name}.json"));
@@ -614,22 +635,44 @@ async fn download_single(client: &HttpClient, url: &str, dest: &Path, sha1: Opti
     }
 }
 
+/// Аргументы командной строки installer'а: Forge/NeoForge — `--installClient <dir>`;
+/// Fabric — `client -dir <dir> -mcversion <mc> -loader <ver> -noprofile`.
+pub fn installer_args(kind: LoaderKind, installer: &Path, client_dir: &Path, mc_version: &str, loader_version: &str) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let os = |s: &str| OsString::from(s);
+    let mut a: Vec<OsString> = Vec::new();
+    match kind {
+        LoaderKind::Fabric => {
+            a.push(os("-jar"));
+            a.push(installer.as_os_str().to_owned());
+            for x in ["client", "-dir"] {
+                a.push(os(x));
+            }
+            a.push(client_dir.as_os_str().to_owned());
+            for x in ["-mcversion", mc_version, "-loader", loader_version, "-noprofile"] {
+                a.push(os(x));
+            }
+        }
+        _ => {
+            for x in ["-Dmaven.wagon.http.retryHandler.class=standard", "-Dmaven.wagon.http.retryHandler.count=5", "-Dhttp.maxRedirects=10", "-jar"] {
+                a.push(os(x));
+            }
+            a.push(installer.as_os_str().to_owned());
+            a.push(os("--installClient"));
+            a.push(client_dir.as_os_str().to_owned());
+        }
+    }
+    a
+}
+
 async fn run_forge_installer(
     java: &JavaRuntime,
-    installer: &Path,
+    args: &[std::ffi::OsString],
     client_dir: &Path,
     progress: &Option<InstallProgressFn>,
 ) -> (String, String, i32) {
     let mut cmd = tokio::process::Command::from(java.command());
-    cmd.args([
-        "-Dmaven.wagon.http.retryHandler.class=standard",
-        "-Dmaven.wagon.http.retryHandler.count=5",
-        "-Dhttp.maxRedirects=10",
-        "-jar",
-    ])
-    .arg(installer)
-    .arg("--installClient")
-    .arg(client_dir)
+    cmd.args(args)
     .current_dir(client_dir)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::piped())
@@ -919,7 +962,11 @@ pub async fn install(
 
     emit(&progress, "forge", 1, 3, &format!("Запускаю installer загрузчика (Java {java_major}, 2-3 мин)..."));
     let forge_log = client_dir.join("forge-install.log");
-    let (f_out, f_err, f_code) = run_forge_installer(&java, &installer_path, client_dir, &progress).await;
+    if loader.kind == LoaderKind::Fabric && !loader.version.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        return Err(CoreError::other("Для Fabric нужна версия загрузчика: укажи loaderVersion в servers.json (например 0.16.9)"));
+    }
+    let args = installer_args(loader.kind, &installer_path, client_dir, mc, &loader.version);
+    let (f_out, f_err, f_code) = run_forge_installer(&java, &args, client_dir, &progress).await;
     tokio::fs::write(&forge_log, format!("=== STDOUT ===\n{f_out}\n=== STDERR ===\n{f_err}")).await?;
     emit(&progress, "forge", 2, 3, "Installer завершён, строю classpath...");
 
@@ -979,7 +1026,7 @@ mod tests {
     fn target(mc: &str, loader_version: &str) -> InstallTarget {
         InstallTarget {
             mc_version: mc.to_string(),
-            loader: Some(LoaderSource { version: loader_version.to_string(), installer_url: "https://x/y/neoforge-installer.jar".into(), installer_sha1: None }),
+            loader: Some(LoaderSource { kind: LoaderKind::NeoForge, version: loader_version.to_string(), installer_url: "https://x/y/neoforge-installer.jar".into(), installer_sha1: None }),
         }
     }
 
@@ -1097,14 +1144,39 @@ mod tests {
         write_version(v, "1.20.1-forge-47.4.16", Some("1.20.1"), 1000); // прежняя установка под 1.20.1
         write_version(v, "neoforge-21.1.100", Some("1.21.1"), 500);
         write_version(v, "neoforge-21.1.172", Some("1.21.1"), 10);
+        write_version(v, "fabric-loader-0.16.9-1.21.1", Some("1.21.1"), 5); // Fabric тоже распознаётся
         // по метке версии
         assert_eq!(find_loader_version_id(v, "1.21.1", "21.1.100").as_deref(), Some("neoforge-21.1.100"));
         // без метки — самая свежая для нужного MC, старый Forge 1.20.1 не мешает
-        assert_eq!(find_loader_version_id(v, "1.21.1", "").as_deref(), Some("neoforge-21.1.172"));
-        assert_eq!(find_loader_version_id(v, "1.21.1", "unknown").as_deref(), Some("neoforge-21.1.172"));
+        assert_eq!(find_loader_version_id(v, "1.21.1", "").as_deref(), Some("fabric-loader-0.16.9-1.21.1"), "самый свежий для нужного MC");
+        assert_eq!(find_loader_version_id(v, "1.21.1", "21.1.172").as_deref(), Some("neoforge-21.1.172"));
         // старый стиль Forge определяется и по имени
         assert_eq!(find_loader_version_id(v, "1.20.1", "").as_deref(), Some("1.20.1-forge-47.4.16"));
         assert_eq!(find_loader_version_id(v, "1.19.4", ""), None);
+    }
+
+    #[test]
+    fn installer_command_lines_per_loader() {
+        let (inst, dir) = (Path::new("/c/nf-installer.jar"), Path::new("/c"));
+        let nf: Vec<String> = installer_args(LoaderKind::NeoForge, inst, dir, "1.21.1", "21.1.172").iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&nf[nf.len() - 4..], ["-jar", "/c/nf-installer.jar", "--installClient", "/c"]);
+        assert!(nf.iter().any(|a| a.starts_with("-Dmaven.wagon")));
+        assert_eq!(installer_args(LoaderKind::Forge, inst, dir, "1.20.1", "x"), installer_args(LoaderKind::NeoForge, inst, dir, "1.20.1", "x"));
+        let fb: Vec<String> = installer_args(LoaderKind::Fabric, Path::new("/c/fabric.jar"), dir, "1.21.1", "0.16.9").iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(fb, ["-jar", "/c/fabric.jar", "client", "-dir", "/c", "-mcversion", "1.21.1", "-loader", "0.16.9", "-noprofile"]);
+    }
+
+    #[test]
+    fn catalog_overrides_loader_kind_and_version() {
+        let e = LoaderEntry { installer: "x-installer.jar".into(), version: Some("1.0".into()), ..Default::default() };
+        let l = LoaderSource::from_manifest(&e, "https://b").unwrap();
+        assert_eq!((l.kind, l.version.as_str()), (LoaderKind::NeoForge, "1.0"));
+        let l = l.with_catalog(LoaderKind::Fabric, Some(" 0.16.9 "));
+        assert_eq!((l.kind, l.version.as_str()), (LoaderKind::Fabric, "0.16.9"));
+        let l = l.with_catalog(LoaderKind::Vanilla, None);
+        assert_eq!(l.kind, LoaderKind::Fabric, "vanilla не подменяет загрузчик");
+        let e2 = LoaderEntry { installer: "f.jar".into(), kind: Some("forge".into()), ..Default::default() };
+        assert_eq!(LoaderSource::from_manifest(&e2, "https://b").unwrap().kind, LoaderKind::Forge);
     }
 
     #[test]

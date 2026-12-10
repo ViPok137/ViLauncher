@@ -2747,6 +2747,9 @@
       selectServer: (id) => call("select_server", { id }),
       getInstanceStatus: (id) => call("get_instance_status", { id: id || null }),
       refreshServers: () => call("refresh_servers"),
+      // Режим владельца (проверка закрытого сервера); в публичных сборках недоступен
+      ownerBypassStatus: () => call("owner_bypass_status"),
+      ownerBypassSet: (enabled) => call("owner_bypass_set", { enabled: !!enabled }),
       onServersChanged: on("servers-changed"),
       // скины
       skinGet: (username) => call("skin_get", { username }),

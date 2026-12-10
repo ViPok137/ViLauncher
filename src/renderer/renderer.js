@@ -153,36 +153,28 @@ let currentNick = '';
 let mcInstalled  = false;
 let modsReady    = false;
 let isInstalling = false;
-let serverOnline = null; // null = ещё не проверено, true/false = известный статус (ТЗ 3.4)
+// Индикатор «отвечает ли адрес сервера на пинг». Только индикатор: на допуск к игре (playable) и кнопку «Играть» не влияет.
+let serverOnline = null; // null = ещё не проверено
 
 function curServer() { return SERVERS[currentServer] || null; }
-function curActive() { const s = curServer(); return !!(s && s.active); }
+// Допуск по правилам каталога (servers.json: status + адрес + режим владельца) считает бэкенд и отдаёт как `playable`.
+// Здесь — только отображение; настоящая проверка выполняется в Rust (require_playable) при установке, синке и запуске.
+function curPlayable() { const s = curServer(); return !!(s && s.playable === true); }
+function lockText(s) { return s.status !== 'open' ? s.statusLabel : 'Нет адреса'; }
 
 function updatePlayBtn() {
-  // Неактивный сервер: карточка видна, но играть нельзя.
+  const btn = $('btn-play');
   const srv = curServer();
-  if (srv && !srv.active) {
-    const b = $('btn-play');
-    b.disabled = true;
-    if (b.textContent !== '⏳ ЗАПУСК...') b.textContent = '🔒 СКОРО';
+  // 1) Политика каталога: сервер не playable (maintenance / updating / coming / offline / нет адреса) → играть нельзя.
+  if (!srv || srv.playable !== true) {
+    btn.disabled = true;
+    if (btn.textContent !== '⏳ ЗАПУСК...') btn.textContent = '🔒 ' + (srv ? lockText(srv).toUpperCase() : 'НЕТ СЕРВЕРА');
     return;
   }
-  // ТЗ 3.4: кнопка ЗАПУСТИТЬ заблокирована пока сервер точно не подтверждён онлайн.
-  // serverOnline === null (ещё проверяется) тоже блокирует — не даём играть в офлайн-неопределённости.
-  const btn = $('btn-play');
-  const blocked = !isNickValid(currentNick) || !mcInstalled || !modsReady
-                || isInstalling || serverOnline !== true;
-  btn.disabled = blocked;
-
-  // Подсказка причины блокировки прямо в тексте кнопки (только если не идёт запуск/установка)
-  if (!isInstalling && btn.textContent !== '⏳ ЗАПУСК...') {
-    if (serverOnline === false && mcInstalled && modsReady) {
-      btn.textContent = '⛔ СЕРВЕР НЕДОСТУПЕН';
-    } else if (serverOnline === null && mcInstalled && modsReady) {
-      btn.textContent = '⏳ ПРОВЕРКА СЕРВЕРА...';
-    } else if (mcInstalled && modsReady && serverOnline === true) {
-      btn.textContent = '▶ ЗАПУСТИТЬ';
-    }
+  // 2) Готовность клиента: ник, установка, моды. Пинг сюда не входит — он не включает и не выключает кнопку.
+  btn.disabled = !isNickValid(currentNick) || !mcInstalled || !modsReady || isInstalling;
+  if (!isInstalling && btn.textContent !== '⏳ ЗАПУСК...' && mcInstalled && modsReady) {
+    btn.textContent = '▶ ЗАПУСТИТЬ';
   }
 }
 
@@ -214,27 +206,28 @@ function setSvState(kind, text) {
   setInterval(pingAll, 30000);
 })();
 
-// Активное состояние выбранного сервера: недоступен / нужна установка / синхронизация.
+// Состояние выбранного сервера: ограничен каталогом / нужна установка / синхронизация. Вызывается при выборе сервера
+// и при каждом обновлении каталога, если у выбранного изменилось что-то, влияющее на допуск.
 async function applyServerState() {
   const srv = curServer();
-  const inactive = $('sv-inactive');
+  const notice = $('sv-inactive');
   if (!srv) return;
-  if (!srv.active) {
+  if (srv.playable !== true) {
     mcInstalled = false; modsReady = false;
     $('install-box').style.display = 'none';
     $('mods-box').style.display    = 'none';
-    if (inactive) {
-      inactive.style.display = 'block';
-      inactive.textContent = srv.subscription
-        ? 'Закрытый сервер: доступ только по подписке. Скоро в лаунчере.'
-        : 'Этот сервер пока недоступен — он появится в лаунчере позже.';
+    if (notice) {
+      notice.style.display = 'block';
+      notice.textContent = srv.blockedReason || 'Сервер недоступен.';
     }
-    setSvState('off', 'Недоступно');
+    setSvState('off', lockText(srv));
     updatePlayBtn();
     return;
   }
-  if (inactive) inactive.style.display = 'none';
+  if (notice) notice.style.display = 'none';
   const { installed } = await api.installCheck();
+  // за время запроса выбор или допуск могли измениться — не применяем устаревший результат
+  if (curServer() !== srv && !(curServer() && curServer().id === srv.id && curPlayable())) return;
   mcInstalled = installed;
   if (!installed) {
     showInstallBlock();
@@ -245,6 +238,12 @@ async function applyServerState() {
     else runModsSync();
   }
   updatePlayBtn();
+}
+
+// Каталог изменился во время установки/синка — применить, когда операция закончится.
+let needReeval = false;
+function reevalIfNeeded() {
+  if (needReeval && !isInstalling && !modsSyncRunning) { needReeval = false; applyServerState(); }
 }
 
 // ─── INSTALL BLOCK ───────────────────────────────────────────────────────────
@@ -260,7 +259,7 @@ function hideInstallBlock() {
 }
 
 $('btn-install').onclick = async () => {
-  if (isInstalling) return;
+  if (isInstalling || !curPlayable()) return;   // UX-проверка; запрет проверяется и в Rust (require_playable)
   isInstalling = true;
   setSvState('busy', 'Установка…');
   $('btn-install').disabled = true;
@@ -288,6 +287,7 @@ $('btn-install').onclick = async () => {
     $('btn-install').textContent = '↺ ПОВТОРИТЬ';
   }
   updatePlayBtn();
+  reevalIfNeeded();
 };
 
 // ─── MODS SYNC ───────────────────────────────────────────────────────────────
@@ -303,7 +303,7 @@ function fmt(bytes) {
 }
 
 async function runModsSync() {
-  if (modsSyncRunning) return;
+  if (modsSyncRunning || !curPlayable()) return;   // UX-проверка; запрет проверяется и в Rust (require_playable)
   modsSyncRunning = true;
   modsReady = false;
   setSvState('busy', 'Синхронизация…');
@@ -394,6 +394,7 @@ async function runModsSync() {
   }
 
   updatePlayBtn();
+  reevalIfNeeded();
 }
 
 // ─── LAUNCHER UPDATE ─────────────────────────────────────────────────────────
@@ -433,17 +434,41 @@ api.onGameError(({ error }) => {
   console.error('Game error:', error);
 });
 
+function playReset() {
+  $('btn-play').textContent = '▶ ЗАПУСТИТЬ';
+  updatePlayBtn();
+}
+
 $('btn-play').onclick = async () => {
   const nick = currentNick;
   if (!isNickValid(nick)) return;
 
+  // Отключённая кнопка — не защита: решение принимается заново по актуальной карточке выбранного сервера.
+  const srv = curServer();
+  if (!srv || srv.playable !== true) {
+    playReset();
+    $('mst').className = 'mods-st err';
+    $('mst').textContent = '✗ ' + ((srv && srv.blockedReason) || 'Сервер недоступен для игры');
+    return;
+  }
+  const serverId = srv.id;
+
   $('btn-play').disabled = true;
   $('btn-play').textContent = '⏳ ЗАПУСК...';
 
-  // Адрес, instance и модпак определяет лаунчер по выбранному серверу (servers.json); играть можно только на активном.
-  const srv = curServer();
-  if (!srv || !srv.active) { updatePlayBtn(); return; }
+  // Перед запуском берём свежие данные каталога: статус мог измениться с момента последнего обновления.
+  let fresh = null;
+  try { const lr = await api.listServers(); fresh = lr && lr.ok ? lr.servers.find(x => x.id === serverId) : null; } catch { /* офлайн — решает Rust */ }
+  if (!curServer() || curServer().id !== serverId) { playReset(); return; }   // выбор сменился, пока ждали — не запускаем
+  if (fresh && fresh.playable !== true) {
+    await loadServers();
+    playReset();
+    $('mst').className = 'mods-st err';
+    $('mst').textContent = '✗ ' + (fresh.blockedReason || 'Сервер недоступен для игры');
+    return;
+  }
 
+  // Адрес, instance и модпак определяет лаунчер по выбранному серверу; допуск повторно проверяет Rust.
   const r = await api.launch({ nickname: nick });
   // Discord — статус "играет"
   if (r.ok) {
@@ -471,16 +496,21 @@ $('btn-play').onclick = async () => {
   }
 };
 
-// ─── СЕРВЕРЫ (servers.json) ──────────────────────────────────────────────────
-// Все серверы видны в сетке карточек. «Играть» доступна только у активных (active=true); у остальных —
-// бейдж «Скоро». Включение сервера — правка servers.json в репозитории, без правки кода.
+// ─── СЕРВЕРЫ (servers.json, контракт v1) ──────────────────────────────────────
+// Допуск считает бэкенд (Rust): status == open + указан адрес (+ режим владельца) → playable. Интерфейс только
+// показывает: playable, status, statusLabel, blockedReason, ownerOverride. Поля "active" в каталоге нет.
+// Подписка (subscription) — только бейдж «по подписке», на допуск не влияет.
+// Пинг (pings, serverOnline) — отдельный индикатор «отвечает ли адрес»; playable и «Играть» он не меняет.
 let SERVERS = [];          // карточки с бэкенда + поля для интерфейса
 let currentServer = 0;     // индекс выбранного сервера в SERVERS
-const pings = {};          // id → последний результат пинга
+const pings = {};          // id → последний результат пинга (индикатор)
+let selectedSig = null;    // «подпись» выбранного сервера: id + всё, что влияет на допуск
+
+const LOADER_NAMES = { neoforge: 'NeoForge', forge: 'Forge', fabric: 'Fabric' };
 
 function mapServer(v) {
-  const loader = v.loader === 'forge' ? 'Forge' : v.loader === 'neoforge' ? 'NeoForge' : '';
   const mc = v.mcVersion === 'latest' ? 'последняя версия' : v.mcVersion;
+  const loader = LOADER_NAMES[v.loader] || '';
   return Object.assign({}, v, {
     key: v.id,
     ver: 'Minecraft ' + mc + (loader ? ' · ' + loader : v.type === 'vanilla' ? ' · без модов' : ''),
@@ -488,48 +518,129 @@ function mapServer(v) {
   });
 }
 
+function serverSig(s) {
+  return s ? [s.id, s.status, s.playable, s.blockedReason, s.ownerOverride, s.address].join('|') : '';
+}
+
+// Все строки из servers.json попадают в DOM только через textContent — никакого HTML из данных.
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function iconNode(s, cls) {
+  const box = el('span', cls);
+  const emoji = () => { box.replaceChildren(document.createTextNode(s.icon || '⛏')); };
+  if (s.iconUrl && /^https:\/\//.test(s.iconUrl)) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.addEventListener('error', emoji);        // не загрузилась (CSP/сеть) — показываем эмодзи
+    img.src = s.iconUrl;
+    box.append(img);
+  } else {
+    emoji();
+  }
+  return box;
+}
+
+// ─── Время окончания статуса (statusUntil / устаревший openAt из servers.json) — ТОЛЬКО отображение ──────────
+// Для закрытых статусов (coming / updating / maintenance / offline), если время задано и в будущем: дата по-русски и живой
+// обратный отсчёт по местному времени. Допуск к игре не затрагивается: «Играть» по-прежнему решают playable / status
+// с бэкенда, а наступление времени ничего не открывает (после отсчёта лишь запрашивается свежий каталог).
+const TIMER_COPY = { coming: 'Откроется', updating: 'Обновляется до', maintenance: 'Обслуживание до', offline: 'Ожидаем до' };
+const MONTHS_RU = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+
+function untilMs(s) {
+  if (!s || !TIMER_COPY[s.status]) return null;                       // open и неизвестные статусы — без таймера
+  const raw = typeof s.statusUntil === 'string' && s.statusUntil.trim() ? s.statusUntil : s.openAt;   // openAt — устаревший псевдоним
+  if (typeof raw !== 'string') return null;
+  const t = Date.parse(raw.trim());                                   // без смещения часового пояса строка читается как местное время
+  return Number.isFinite(t) && t > Date.now() ? t : null;             // нет, неверно или уже прошло — таймера нет
+}
+const pad2 = n => String(n).padStart(2, '0');
+function formatCountdown(ms) {                                        // «Dd HH:MM:SS»
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 86400)}d ${pad2(Math.floor(total % 86400 / 3600))}:${pad2(Math.floor(total % 3600 / 60))}:${pad2(total % 60)}`;
+}
+function formatOpenDate(ms) {                                         // «25 декабря, 18:00» (год — только если не текущий); без Intl — одинаково во всех WebView
+  const d = new Date(ms);
+  const year = d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '';
+  return `${d.getDate()} ${MONTHS_RU[d.getMonth()]}${year}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+const timerText = (s, ms) => TIMER_COPY[s.status] + ' ' + formatOpenDate(ms);
+function openTimerNode(s, ms) {
+  const box = el('div', 'svc-open');
+  box.dataset.openAt = String(ms);
+  box.append(el('span', 'svc-open__date', timerText(s, ms)), el('span', 'open-cd', formatCountdown(ms - Date.now())));
+  return box;
+}
+// Раз в секунду обновляет только тексты отсчёта (без перерисовки карточек). Истёкший таймер убирается.
+function tickOpenTimers() {
+  const now = Date.now();
+  let expired = false;
+  document.querySelectorAll('[data-open-at]').forEach(node => {
+    const left = Number(node.dataset.openAt) - now;
+    if (left > 0) {
+      const cd = node.querySelector('.open-cd');
+      if (cd) cd.textContent = formatCountdown(left);
+      return;
+    }
+    expired = true;
+    if (node.id === 'sv-open') { node.style.display = 'none'; delete node.dataset.openAt; } else node.remove();
+  });
+  if (expired) refreshCatalog(false);   // статус мог измениться на сервере — только запрос каталога, без разблокировки по времени
+}
+
 async function loadServers() {
   const r = await api.listServers();
   if (!r || !r.ok) return;
-  const prevId = curServer() ? curServer().key : null;
   SERVERS = r.servers.map(mapServer);
   currentServer = Math.max(0, SERVERS.findIndex(s => s.id === r.selected));
   renderServerGrid();
   renderServerDetail();
   fillSettings();
+  updatePlayBtn();
   window.dispatchEvent(new CustomEvent('server-changed', { detail: { idx: currentServer, server: curServer() } }));
-  // состояние пересчитываем при первой загрузке и когда сменился выбранный сервер/его активность
-  if (prevId !== (curServer() && curServer().key) || !mcInstalledKnown) {
-    mcInstalledKnown = true;
-    await applyServerState();
+  // Выбранный сервер пересчитывается при КАЖДОМ обновлении каталога: id мог не измениться, а status/допуск — да.
+  const sig = serverSig(curServer());
+  if (sig !== selectedSig) {
+    selectedSig = sig;
+    if (isInstalling || modsSyncRunning) needReeval = true;   // не ломаем идущую операцию — применим после неё
+    else await applyServerState();
   }
   pingAll();
 }
-let mcInstalledKnown = false;
 
 function renderServerGrid() {
   const grid = $('sv-grid');
   if (!grid) return;
-  grid.innerHTML = '';
+  grid.replaceChildren();
   SERVERS.forEach((s, i) => {
-    const card = document.createElement('button');
+    const card = el('button', 'svc' + (i === currentServer ? ' on' : '') + (s.playable ? '' : ' off'));
     card.type = 'button';
-    card.className = 'svc' + (i === currentServer ? ' on' : '') + (s.active ? '' : ' off');
     card.dataset.id = s.id;
-    const badges = [];
-    if (!s.active) badges.push('<span class="svc-badge soon">Скоро</span>');
-    if (s.subscription) badges.push('<span class="svc-badge sub">по подписке</span>');
-    if (s.active && s.installed) badges.push('<span class="svc-badge ok">установлен</span>');
+    card.dataset.status = s.status;
+
+    const top = el('div', 'svc-top');
+    top.append(iconNode(s, 'svc-ic'), el('span', 'svc-name', s.name));
+
+    const foot = el('div', 'svc-foot');
+    foot.append(el('span', 'svc-badge st-' + s.status, s.statusLabel));            // Доступен / На обслуживании / …
+    if (s.status === 'open' && !s.hasAddress) foot.append(el('span', 'svc-badge st-offline', 'нет адреса'));
+    if (s.subscription) foot.append(el('span', 'svc-badge sub', 'по подписке'));   // только метка, не условие допуска
+    if (s.ownerOverride) foot.append(el('span', 'svc-badge owner', 'режим владельца'));
+    // Пинг — индикатор; для закрытых серверов он ничего не открывает, только поясняет.
     const p = pings[s.id];
-    const online = !s.active ? '' : p === undefined ? '<span class="svc-ping">…</span>'
-      : p.online ? `<span class="svc-ping on"><i></i>${p.online_count !== undefined ? p.online_count + '/' + p.max_count : 'онлайн'} · ${p.ping} мс</span>`
-      : '<span class="svc-ping off"><i></i>недоступен</span>';
-    card.innerHTML = `
-      <div class="svc-top"><span class="svc-ic">${escapeHtml(s.icon || '⛏')}</span>
-        <span class="svc-name">${escapeHtml(s.type === 'vanilla' && s.subscription ? 'Ваниль · по подписке' : s.name)}</span></div>
-      <div class="svc-ver">${escapeHtml(s.ver)}</div>
-      <div class="svc-desc">${escapeHtml(s.description || '')}</div>
-      <div class="svc-foot">${badges.join('')}${online}</div>`;
+    if (s.hasAddress) {
+      if (p === undefined) foot.append(el('span', 'svc-ping', '…'));
+      else if (p.online && s.status === 'open') foot.append(el('span', 'svc-ping on', (p.online_count !== undefined ? p.online_count + '/' + p.max_count : 'онлайн') + ' · ' + p.ping + ' мс'));
+      else if (p.online) foot.append(el('span', 'svc-ping note', 'сервер отвечает, но вход закрыт'));
+      else if (s.status === 'open') foot.append(el('span', 'svc-ping off', 'недоступен'));
+    }
+    const at = untilMs(s);
+    card.append(top, el('div', 'svc-ver', s.ver), el('div', 'svc-desc', s.description || ''), ...(at ? [openTimerNode(s, at)] : []), foot);
     card.addEventListener('click', () => selectServer(i));
     grid.appendChild(card);
   });
@@ -540,15 +651,29 @@ function renderServerDetail() {
   if (!s) return;
   if ($('sv-name'))  $('sv-name').textContent  = s.name;
   if ($('sv-ver'))   $('sv-ver').textContent   = s.ver;
-  if ($('sv-addr'))  $('sv-addr').textContent  = s.addr || (s.active ? '' : 'адрес появится позже');
-  if ($('sv-icon'))  $('sv-icon').textContent  = s.icon || '⛏';
+  if ($('sv-addr'))  $('sv-addr').textContent  = s.addr || (s.playable ? '' : 'адрес появится позже');
+  if ($('sv-icon'))  $('sv-icon').replaceChildren(iconNode(s, 'sv-icon-in'));
   if ($('pg-sub-home')) $('pg-sub-home').textContent = '// ' + s.name + ' · ' + s.ver;
+  const openBox = $('sv-open'), at = untilMs(s);
+  if (openBox) {
+    openBox.style.display = at ? 'flex' : 'none';
+    if (at) {
+      openBox.dataset.openAt = String(at);
+      $('sv-open-date').textContent = timerText(s, at);
+      $('sv-open-cd').textContent = formatCountdown(at - Date.now());
+    } else delete openBox.dataset.openAt;
+  }
+  // Причина блокировки видна сразу (не ждёт окончания установки/синка)
+  const notice = $('sv-inactive');
+  if (notice) {
+    notice.style.display = s.playable ? 'none' : 'block';
+    if (!s.playable) notice.textContent = s.blockedReason || 'Сервер недоступен.';
+  }
   const dot = $('sv-dot'), txt = $('sv-status-txt');
-  const p = pings[s.id];
-  if (!s.active) {
+  if (!s.playable) {
     if (dot) dot.className = 'sv-dot';
-    if (txt) { txt.className = 'sv-status-txt'; txt.textContent = 'Сервер пока недоступен'; }
-  } else if (p === undefined) {
+    if (txt) { txt.className = 'sv-status-txt'; txt.textContent = lockText(s); }
+  } else if (pings[s.id] === undefined) {
     if (dot) dot.className = 'sv-dot';
     if (txt) { txt.className = 'sv-status-txt'; txt.textContent = 'Проверяю...'; }
   }
@@ -565,20 +690,40 @@ async function selectServer(idx) {
   renderServerGrid();
   renderServerDetail();
   window.dispatchEvent(new CustomEvent('server-changed', { detail: { idx, server: SERVERS[idx] } }));
+  selectedSig = serverSig(curServer());
   await applyServerState();
   fillSettings();
   pingAll();
 }
 
+// Обновление каталога: вручную (кнопка ↻) и раз в 5 минут — чтобы статус (например, «На обслуживании») доходил до игрока.
+async function refreshCatalog(manual) {
+  const btn = $('sv-refresh'), note = $('sv-note');
+  if (btn) btn.disabled = true;
+  try {
+    await api.refreshServers();
+    await loadServers();
+    if (manual && note) note.textContent = 'Список обновлён ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    if (manual && note) note.textContent = 'Не удалось обновить список — показан сохранённый';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+$('sv-refresh')?.addEventListener('click', () => refreshCatalog(true));
+setInterval(() => refreshCatalog(false), 300000);
+setInterval(tickOpenTimers, 1000);
+
 // ─── SERVER PING ─────────────────────────────────────────────────────────────
-// Пингуются только активные серверы с адресом; результат выбранного определяет доступность кнопки «Играть».
+// Пингуются все серверы с адресом, но результат — только индикатор «отвечает ли адрес». Он не меняет playable,
+// не включает «Играть» и не открывает закрытый сервер.
 async function pingAll() {
-  const targets = SERVERS.filter(s => s.active && s.addr);
+  const targets = SERVERS.filter(s => s.hasAddress);
   await Promise.all(targets.map(async s => {
     try { pings[s.id] = await api.serverPing(s.id); } catch { pings[s.id] = { online: false }; }
   }));
   const cur = curServer();
-  if (cur && cur.active) serverOnline = pings[cur.id] ? !!pings[cur.id].online : false;
+  serverOnline = cur && pings[cur.id] ? !!pings[cur.id].online : null;
   renderServerGrid();
   pingServer();
 }
@@ -587,9 +732,16 @@ function pingServer() {
   const dot = $('sv-dot');
   const txt = $('sv-status-txt');
   const cur = curServer();
-  if (!dot || !txt || !cur || !cur.active) { updatePlayBtn(); return; }
+  if (!dot || !txt || !cur) return;
   const r = pings[cur.id];
-  if (!r) { updatePlayBtn(); return; }
+  if (!cur.playable) {
+    // Политика каталога важнее ответа сервера: показываем статус, ответ процесса — лишь пояснение.
+    dot.className = 'sv-dot';
+    txt.className = 'sv-status-txt';
+    txt.textContent = lockText(cur) + (r && r.online ? ' · процесс сервера отвечает, но вход закрыт' : '');
+    return;
+  }
+  if (!r) return;
   if (r.online) {
     dot.className = 'sv-dot online';
     txt.className = 'sv-status-txt online';
@@ -599,9 +751,8 @@ function pingServer() {
   } else {
     dot.className = 'sv-dot offline';
     txt.className = 'sv-status-txt offline';
-    txt.textContent = 'Сервер недоступен';
+    txt.textContent = 'Сервер не отвечает на пинг';
   }
-  updatePlayBtn(); // ТЗ 3.4: пересчитываем доступность кнопки «Играть» при каждом опросе
 }
 
 
@@ -987,7 +1138,7 @@ async function doMrSearch(query) {
     let actionBtn;
     if (isDownloaded) {
       // ТЗ 2d: уже в shared/ — показываем Toggle «Включить/Выключить для этого сервера»
-      actionBtn = `<label class="mr-toggle-label" title="Включить для ${srv.name}">
+      actionBtn = `<label class="mr-toggle-label" title="Включить для ${escapeHtml(srv.name)}">
         <input type="checkbox" class="mr-toggle-cb" data-file="${escapeHtml(matchedFile)}" ${isActive ? 'checked' : ''}>
         <span>${isActive ? '✓ Вкл' : 'Выкл'}</span>
       </label>`;
@@ -1237,3 +1388,24 @@ document.addEventListener('keydown', async (e) => {
     if (badge) badge.style.display = 'inline-block';
   }
 })();
+
+
+// ─── РЕЖИМ ВЛАДЕЛЬЦА ─────────────────────────────────────────────────────────
+// Для проверки закрытого сервера до открытия. Доступен только ником из сборочного списка VILAUNCHER_OWNER_NICKS
+// (или в отладочной сборке); в публичных сборках бэкенд отвечает eligible=false, и строка остаётся скрытой.
+async function refreshOwnerRow() {
+  const row = $('owner-row');
+  if (!row) return;
+  let st = null;
+  try { st = await api.ownerBypassStatus(); } catch { st = null; }
+  row.classList.toggle('hidden', !(st && st.eligible));
+  const cb = $('cb-owner-bypass');
+  if (cb) cb.checked = !!(st && st.enabled);
+}
+$('cb-owner-bypass')?.addEventListener('change', async (e) => {
+  const cb = e.target;
+  const r = await api.ownerBypassSet(cb.checked);
+  if (!r || !r.ok) { cb.checked = !cb.checked; showActionStatus('✗ ' + ((r && r.error) || 'Режим владельца недоступен'), true); return; }
+  await loadServers();   // допуск пересчитан бэкендом — обновляем карточки и «Играть»
+});
+refreshOwnerRow();

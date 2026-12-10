@@ -11,6 +11,7 @@ use vilauncher_core::downloader::{build_client, CancelToken};
 use vilauncher_core::installer::*;
 use vilauncher_core::java_runtime::JavaRuntime;
 use vilauncher_core::launch::LaunchJson;
+use vilauncher_core::servers::LoaderKind;
 
 const MC: &str = "1.21.1";
 
@@ -51,6 +52,19 @@ if [ "$1" = "-version" ]; then
   exit 0
 fi
 for a; do LAST="$a"; done
+case " $* " in *" client "*)   # Fabric: client -dir <dir> -mcversion <mc> -loader <ver> -noprofile
+  while [ $# -gt 0 ]; do case "$1" in -dir) FDIR="$2"; shift;; -loader) FLV="$2"; shift;; -mcversion) FMV="$2"; shift;; esac; shift; done
+  echo "Fabric installer: $FMV loader $FLV"
+  FID="fabric-loader-$FLV-$FMV"
+  mkdir -p "$FDIR/versions/$FID" "$FDIR/libraries/net/fabricmc/fabric-loader/$FLV"
+  echo x > "$FDIR/libraries/net/fabricmc/fabric-loader/$FLV/fabric-loader-$FLV.jar"
+  cat > "$FDIR/versions/$FID/$FID.json" <<JSON
+{{ "id": "$FID", "inheritsFrom": "$FMV", "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+  "libraries": [ {{ "name": "net.fabricmc:fabric-loader:$FLV", "url": "https://maven.fabricmc.net/" }} ],
+  "arguments": {{ "game": [], "jvm": [ "-DFabricMcEmu= net.minecraft.client.main.Main " ] }} }}
+JSON
+  exit 0;;
+esac
 {loader_part}"#
     )
     .into_bytes()
@@ -87,6 +101,7 @@ impl Fixture {
         InstallTarget {
             mc_version: MC.into(),
             loader: Some(LoaderSource {
+                kind: LoaderKind::NeoForge,
                 version: ver.into(),
                 installer_url: self.srv.url(&format!("/neoforge-{ver}-installer.jar")),
                 installer_sha1: with_sha1.then(|| sha1_hex(zip)),
@@ -374,4 +389,30 @@ async fn missing_java_is_downloaded_for_the_required_major_only() {
     let err = install(&build_client("t").unwrap(), dir.path(), &dir.path().join("c"), &fx.sources, &vanilla_target("1.20.1"), &CancelToken::new(), None).await;
     assert!(err.is_err(), "без сети Java 17 не ставится");
     assert!(!dir.path().join("runtime/java17/bin/java").exists());
+}
+
+#[tokio::test]
+async fn fabric_server_installs_with_its_own_installer_command() {
+    let fx = fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let _rt = runtime(dir.path(), true).await;
+    let client_dir = dir.path().join("instances/fab");
+    let mut t = fx.target("21.1.172", true);
+    t.loader = Some(LoaderSource { kind: LoaderKind::Fabric, version: "0.16.9".into(), installer_url: fx.srv.url("/neoforge-21.1.172-installer.jar"), installer_sha1: t.loader.as_ref().unwrap().installer_sha1.clone() });
+    let launch = install(&build_client("t").unwrap(), dir.path(), &client_dir, &fx.sources, &t, &CancelToken::new(), None).await.unwrap();
+    assert_eq!(launch.forge_version_id, "fabric-loader-0.16.9-1.21.1");
+    assert_eq!(launch.main_class, "net.fabricmc.loader.impl.launch.knot.KnotClient");
+    assert!(launch.module_path.is_empty());
+    assert_eq!(launch.install_key, "1.21.1|0.16.9");
+    let names: Vec<String> = launch.classpath.iter().map(|p| std::path::Path::new(p).file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"fabric-loader-0.16.9.jar".to_string()) && names.contains(&"1.21.1.jar".to_string()), "{names:?}");
+    assert!(launch.forge_jvm_args.iter().any(|a| a.starts_with("-DFabricMcEmu=")));
+    let log = std::fs::read_to_string(client_dir.join("forge-install.log")).unwrap();
+    assert!(log.contains("Fabric installer: 1.21.1 loader 0.16.9"), "{log}");
+
+    // без версии загрузчика Fabric не ставится — понятная ошибка до запуска installer'а
+    let mut bad = t.clone();
+    bad.loader.as_mut().unwrap().version = String::new();
+    let err = install(&build_client("t").unwrap(), dir.path(), &dir.path().join("instances/fab2"), &fx.sources, &bad, &CancelToken::new(), None).await.unwrap_err();
+    assert!(err.to_string().contains("loaderVersion"), "{err}");
 }

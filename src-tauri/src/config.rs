@@ -28,6 +28,17 @@ pub const MS_CLIENT_ID: &str = match option_env!("VILAUNCHER_MS_CLIENT_ID") {
     None => "",
 };
 
+/// Ники владельца (через запятую), которым доступен «режим владельца». Задаётся ТОЛЬКО при сборке:
+/// `VILAUNCHER_OWNER_NICKS=Nick1,Nick2` (секрет CI). В публичном репозитории и в servers.json списка нет.
+pub const OWNER_NICKS: &str = match option_env!("VILAUNCHER_OWNER_NICKS") {
+    Some(v) => v,
+    None => "",
+};
+
+/// База собственного зеркала GitHub (`{base}/{хост}{путь}`), задаётся при сборке: `VILAUNCHER_MIRROR_BASE=https://mirror.example`.
+/// Пусто — зеркала нет (по умолчанию проверяется только прямое подключение к GitHub).
+pub const MIRROR_BASE: Option<&str> = option_env!("VILAUNCHER_MIRROR_BASE");
+
 pub fn raw_base_url() -> String {
     format!("https://raw.githubusercontent.com/{MODS_OWNER}/{MODS_REPO}/{MODS_BRANCH}")
 }

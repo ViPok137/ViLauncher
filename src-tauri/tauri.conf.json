@@ -17,15 +17,15 @@
         "title": "ViPok Launcher",
         "width": 1100,
         "height": 680,
-        "minWidth": 900,
-        "minHeight": 580,
+        "minWidth": 760,
+        "minHeight": 560,
         "decorations": false,
         "transparent": true,
         "resizable": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.modrinth.com; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.modrinth.com https://raw.githubusercontent.com; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'",
       "freezePrototype": true
     }
   },
@@ -54,7 +54,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIzNzAxMjIyMjVBRjEwNkIKUldSckVLOGxJaEp3czBvZUhjREdjQVdCNU40TFZNNXNrWWVBa3RkdnFsbFhENGdNbWRmeFpSM0cK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFRTQ1N0MwODZCMDA1NTEKUldSUkJiQ0d3RmZrRHVSaDZJU1FrZjRVRXpLaVBKZml2YUJvL0JYbFliYmZOcnZGZ25yc2JoV3gK",
       "endpoints": [
         "https://github.com/ViPok137/ViLauncher/releases/latest/download/latest.json"
       ],

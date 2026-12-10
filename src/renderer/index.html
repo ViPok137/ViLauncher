@@ -5,6 +5,7 @@
   <title>ViLauncher</title>
   <link rel="stylesheet" href="vendor/fonts.css">
   <link rel="stylesheet" href="servers.css">
+  <link rel="stylesheet" href="season.css">
   <style>
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
     :root{
@@ -490,6 +491,7 @@
       <div class="pg on" id="pg-home">
         <div class="pg-title">ИГРАТЬ</div>
         <div class="pg-sub" id="pg-sub-home">// Серверы</div>
+        <span class="season-chip" id="season-chip" hidden></span>
 
         <!-- INSTALL BOX (первый запуск) -->
         <div class="install-box" id="install-box" style="display:none">
@@ -527,6 +529,11 @@
         </div>
 
         <!-- Server tabs -->
+        <div class="sv-head">
+          <h2 class="sv-head__t">Серверы</h2>
+          <span class="sv-head__note" id="sv-note" aria-live="polite"></span>
+          <button class="sv-refresh" id="sv-refresh" type="button" title="Обновить список серверов" aria-label="Обновить список серверов">↻</button>
+        </div>
         <div class="sv-grid" id="sv-grid" aria-label="Серверы"></div>
 
         <div class="sv-card">
@@ -539,6 +546,11 @@
               <div class="sv-status">
                 <div class="sv-dot" id="sv-dot"></div>
                 <span class="sv-status-txt" id="sv-status-txt">Проверяю...</span>
+              </div>
+              <!-- Время открытия (openAt из servers.json): только отображение, на «Играть» не влияет -->
+              <div class="sv-open" id="sv-open" style="display:none">
+                <span class="sv-open__date" id="sv-open-date"></span>
+                <b class="open-cd" id="sv-open-cd"></b>
               </div>
             </div>
           </div>
@@ -705,6 +717,11 @@
             <span class="sl" style="color:var(--text)">Выключить проверку лишних и чит-модов</span>
             <input type="checkbox" id="cb-dev-no-anticheat" style="accent-color:var(--g)">
           </label>
+          <!-- Режим владельца: строка видна, только если сборка/ник разрешают (иначе скрыта). Статус сервера перестаёт блокировать «Играть»; адрес нужен всегда. -->
+          <label class="sr hidden" id="owner-row" style="cursor:pointer;user-select:none">
+            <span class="sl" style="color:var(--text)">Режим владельца: пускать на закрытые серверы (для проверки)</span>
+            <input type="checkbox" id="cb-owner-bypass" style="accent-color:var(--g)">
+          </label>
           <div class="sr" style="margin-top:4px">
             <span class="sl" style="font-size:9px;color:var(--muted)">Состояние сохраняется между перезапусками</span>
           </div>
@@ -741,6 +758,7 @@
 <script src="vendor/bridge.js"></script>
 <script src="renderer.js"></script>
 <script src="game-settings.js"></script>
+<script src="season.js"></script>
 
 </body>
 </html>

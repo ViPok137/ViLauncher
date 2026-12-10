@@ -195,7 +195,30 @@ pub fn build_client(user_agent: &str) -> Result<reqwest::Client> {
 }
 
 /// Скачать небольшой текстовый ресурс (манифест, JSON) с повторами.
+/// Адреса GitHub идут через выбор маршрута (`mirrors`, если включён): такие данные проверить нечем, поэтому только по
+/// доверенным маршрутам (прямой / своё зеркало); при сетевом сбое — один переход на следующий маршрут.
 pub async fn fetch_text(client: &reqwest::Client, url: &str, retries: u32) -> Result<String> {
+    let Some(router) = crate::mirrors::router().filter(|r| r.handles(url)) else {
+        return fetch_text_once(client, url, retries).await;
+    };
+    let need = crate::mirrors::Need::Unverified;
+    let route = router.resolve(url, need).await;
+    match fetch_text_once(client, &route.url, retries).await {
+        Ok(t) => Ok(t),
+        Err(e) if router.should_failover(&e, &route) => {
+            if let Some(alt) = router.failover(&route, url, need) {
+                return match fetch_text_once(client, &alt.url, retries.min(1)).await {
+                    Ok(t) => Ok(t),
+                    Err(e2) => Err(router.friendly(e2, &alt)),
+                };
+            }
+            Err(router.friendly(e, &route))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn fetch_text_once(client: &reqwest::Client, url: &str, retries: u32) -> Result<String> {
     let mut last: Option<CoreError> = None;
     for attempt in 0..=retries {
         let res = async {
@@ -365,6 +388,7 @@ fn is_retryable(e: &CoreError) -> bool {
 async fn download_attempt(
     client: &reqwest::Client,
     pf: &PlannedFile,
+    url: &str,
     idx: usize,
     shared: &Shared,
     opts: &DownloadOptions,
@@ -380,7 +404,7 @@ async fn download_attempt(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| pf.file.path.clone());
 
-    let resp = client.get(&pf.file.url).send().await?.error_for_status()?;
+    let resp = client.get(url).send().await?.error_for_status()?;
     let file_size = resp.content_length().or(pf.file.size).unwrap_or(0);
 
     let mut out = tokio::fs::File::create(&part).await?;
@@ -443,6 +467,15 @@ async fn download_with_retries(
     shared: &Shared,
 ) -> Result<u64> {
     let part = with_suffix(&pf.dest, ".part");
+    // Маршрут до GitHub (если включён `mirrors`). Файл с известным хешем можно качать и через шлюз — подмену заметит проверка
+    // хеша; без хеша — только по доверенным маршрутам. Не-GitHub адреса идут как есть.
+    let router = crate::mirrors::router().filter(|r| r.handles(&pf.file.url));
+    let need = if pf.file.expected_hash().is_some() { crate::mirrors::Need::Verified } else { crate::mirrors::Need::Unverified };
+    let mut route = match &router {
+        Some(r) => Some(r.resolve(&pf.file.url, need).await),
+        None => None,
+    };
+    let mut failed_over = false;
     let mut attempt = 0u32;
     loop {
         if shared.cancel.is_cancelled() {
@@ -450,7 +483,8 @@ async fn download_with_retries(
             return Err(CoreError::Cancelled);
         }
         let mut got = 0u64;
-        match download_attempt(client, pf, idx, shared, opts, &mut got).await {
+        let url = route.as_ref().map(|r| r.url.clone()).unwrap_or_else(|| pf.file.url.clone());
+        match download_attempt(client, pf, &url, idx, shared, opts, &mut got).await {
             Ok(bytes) => {
                 shared.completed.fetch_add(1, Ordering::Relaxed);
                 let name = pf.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -461,12 +495,30 @@ async fn download_with_retries(
                 // Откатываем учтённые байты неудачной попытки и убираем огрызок.
                 shared.overall_done.fetch_sub(got, Ordering::Relaxed);
                 let _ = tokio::fs::remove_file(&part).await;
-                if matches!(e, CoreError::Cancelled) || attempt >= opts.retries || !is_retryable(&e) {
+                if matches!(e, CoreError::Cancelled) {
                     return Err(e);
                 }
-                log::warn!("[download] {} — попытка {} не удалась: {e}", pf.file.path, attempt + 1);
-                tokio::time::sleep(opts.backoff * (1u32 << attempt.min(6))).await;
-                attempt += 1;
+                let exhausted = attempt >= opts.retries || !is_retryable(&e);
+                if !exhausted {
+                    log::warn!("[download] {} — попытка {} не удалась: {e}", pf.file.path, attempt + 1);
+                    tokio::time::sleep(opts.backoff * (1u32 << attempt.min(6))).await;
+                    attempt += 1;
+                    continue;
+                }
+                // Сбой маршрута (блокировка, обрыв, подмена через шлюз) — один раз пробуем следующий маршрут.
+                if let (Some(r), Some(cur)) = (&router, &route) {
+                    if !failed_over && r.should_failover(&e, cur) {
+                        if let Some(alt) = r.failover(cur, &pf.file.url, need) {
+                            log::warn!("[download] {} — маршрут «{}» не сработал ({e}); пробую «{}»", pf.file.path, cur.name, alt.name);
+                            route = Some(alt);
+                            failed_over = true;
+                            attempt = 0;
+                            continue;
+                        }
+                    }
+                    return Err(r.friendly(e, cur));
+                }
+                return Err(e);
             }
         }
     }

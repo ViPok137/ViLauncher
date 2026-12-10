@@ -70,7 +70,7 @@ impl AppState {
 
     pub fn instance_dir_of(&self, s: &ServerCfg) -> PathBuf {
         // instanceId проверен при разборе servers.json; запасной вариант на случай ошибки — каталог по id.
-        instance_dir(&self.launcher_dir, &s.instance_id).unwrap_or_else(|| self.launcher_dir.join("instances").join("invalid"))
+        instance_dir(&self.launcher_dir, &s.id).unwrap_or_else(|| self.launcher_dir.join("instances").join("invalid"))
     }
 
     pub fn launch_json(&self) -> PathBuf {
@@ -96,11 +96,11 @@ impl AppState {
     }
 
     pub async fn inst_of(&self, s: &ServerCfg) -> Arc<Settings> {
-        if let Some(found) = self.instance_settings.lock().unwrap().get(&s.instance_id) {
+        if let Some(found) = self.instance_settings.lock().unwrap().get(&s.id) {
             return found.clone();
         }
         let loaded = Arc::new(Settings::load(&self.instance_dir_of(s).join("instance.json")).await);
-        self.instance_settings.lock().unwrap().entry(s.instance_id.clone()).or_insert(loaded).clone()
+        self.instance_settings.lock().unwrap().entry(s.id.clone()).or_insert(loaded).clone()
     }
 
     /// После удаления instance'а in-memory копия его настроек устарела.
@@ -115,6 +115,16 @@ impl AppState {
         } else {
             Some(BusyGuard(&self.busy))
         }
+    }
+
+    /// Режим владельца включён и разрешён этой сборке/нику: статус сервера не блокирует игру (адрес нужен всегда).
+    pub async fn owner_bypass(&self) -> bool {
+        self.owner_eligible().await && self.settings.get_bool("ownerBypass", false).await
+    }
+
+    pub async fn owner_eligible(&self) -> bool {
+        let nick = self.settings.get_str("nickname").await;
+        vilauncher_core::servers::owner_eligible(crate::config::OWNER_NICKS, nick.as_deref(), cfg!(debug_assertions))
     }
 
     /// Менеджер авторизации с актуальным client_id (из settings.json или из сборки).

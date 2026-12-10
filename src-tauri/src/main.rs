@@ -63,14 +63,24 @@ fn main() {
             let settings = tauri::async_runtime::block_on(Settings::load(&settings_path));
             let http = build_client(&format!("ViLauncher/{}", env!("CARGO_PKG_VERSION")))?;
 
+            // Маршрут до GitHub (прямой / проверенные зеркала): общий для каталога, манифестов, модов и обновлений.
+            // Список зеркал: settings.json → githubMirrors (+ VILAUNCHER_MIRROR_BASE при сборке); по умолчанию только прямой.
+            {
+                let mut mcfg = vilauncher_core::mirrors::MirrorConfig::default().with_self_hosted_base(config::MIRROR_BASE);
+                let snapshot = tauri::async_runtime::block_on(settings.snapshot());
+                mcfg.extend_from_settings(&serde_json::Value::Object(snapshot));
+                log::info!("[mirrors] маршруты: {}", mcfg.candidates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
+                vilauncher_core::mirrors::install(vilauncher_core::mirrors::MirrorSelector::new(mcfg));
+            }
+
             // Список серверов: кэш последнего servers.json, иначе встроенный; свежий придёт в фоне.
             let server_list = tauri::async_runtime::block_on(servers::load_servers_cache(&launcher_dir)).unwrap_or_else(servers::default_servers);
             let selected = tauri::async_runtime::block_on(settings.get_str("selectedServer"))
                 .filter(|id| server_list.iter().any(|s| &s.id == id))
-                .unwrap_or_else(|| server_list.iter().find(|s| s.active).or(server_list.first()).map(|s| s.id.clone()).unwrap_or_default());
+                .unwrap_or_else(|| server_list.iter().find(|s| s.status == servers::ServerStatus::Open).or(server_list.first()).map(|s| s.id.clone()).unwrap_or_default());
 
             // Миграция: единственный клиент прежних версий (.mc-launcher/client) → instance основного modded-сервера.
-            let default_instance = server_list.iter().find(|s| s.active && !s.is_vanilla()).or(server_list.first()).map(|s| s.instance_id.clone()).unwrap_or_else(|| "create".into());
+            let default_instance = server_list.iter().find(|s| s.status == servers::ServerStatus::Open && !s.is_vanilla()).or(server_list.first()).map(|s| s.id.clone()).unwrap_or_else(|| "create".into());
             match migrate_legacy_client(&launcher_dir, &default_instance) {
                 Ok(Migration::Moved) => log::info!("[migrate] клиент перенесён в instances/{default_instance}"),
                 Ok(Migration::TargetExists) => log::warn!("[migrate] есть и client/, и instances/{default_instance} — старый клиент не тронут"),
@@ -191,6 +201,8 @@ fn main() {
             commands::select_server,
             commands::get_instance_status,
             commands::refresh_servers,
+            commands::owner_bypass_status,
+            commands::owner_bypass_set,
             commands::skin_get,
             commands::skin_upload,
             commands::skin_reset,

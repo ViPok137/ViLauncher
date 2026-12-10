@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
 use vilauncher_core::downloader::{fetch_text, CancelToken, DownloadOptions, ProgressFn};
 use vilauncher_core::installer::{install, install_key, InstallProgressFn, InstallSources, InstallTarget, LoaderSource};
-use vilauncher_core::servers::ServerCfg;
+use vilauncher_core::servers::{Access, ServerCfg};
 use tauri_plugin_updater::UpdaterExt;
 use vilauncher_core::secure_store::SAVED_PASSWORD_SLOT;
 use vilauncher_core::launch::{build_args, preflight, ram_plan, spawn_game, LaunchJson, LaunchParams};
@@ -24,13 +24,14 @@ use vilauncher_core::watchdog::{build_snapshot, check_tick, Violation, Violation
 
 type Json = Value;
 
-/// Серверы с `active = false` видны в списке, но ничего с ними делать нельзя (синк, установка, запуск).
-fn require_playable(state: &AppState) -> std::result::Result<ServerCfg, String> {
+/// Допуск к игре, синхронизации модов и установке: `status == open` и указан адрес. Остальные статусы
+/// (maintenance / updating / coming / offline) блокируют работу с сервером — карточка при этом остаётся видимой.
+/// Режим владельца (только владельцу, см. `owner_bypass`) снимает блокировку по статусу, но не по адресу.
+async fn require_playable(state: &AppState) -> std::result::Result<ServerCfg, String> {
     let s = state.selected_server();
-    if s.can_play() {
-        Ok(s)
-    } else {
-        Err(format!("Сервер «{}» пока недоступен для игры", s.name))
+    match s.access(state.owner_bypass().await) {
+        Access::Allowed => Ok(s),
+        Access::Blocked(reason) => Err(reason),
     }
 }
 
@@ -216,7 +217,8 @@ pub async fn dev_status(state: State<'_, AppState>) -> Result<Json, ()> {
 #[tauri::command]
 pub async fn install_check(state: State<'_, AppState>) -> Result<Json, ()> {
     let server = state.selected_server();
-    Ok(json!({ "installed": instance_installed(&state, &server).await, "active": server.active, "modsVersion": state.inst_of(&server).await.get_str("modsVersion").await }))
+    let playable = server.can_play(state.owner_bypass().await);
+    Ok(json!({ "installed": instance_installed(&state, &server).await, "playable": playable, "status": server.status, "modsVersion": state.inst_of(&server).await.get_str("modsVersion").await }))
 }
 
 /// Установлено = есть launch.json ТОЙ ЖЕ связки «Minecraft + загрузчик», что требует манифест сервера
@@ -237,7 +239,7 @@ async fn instance_installed(state: &AppState, server: &ServerCfg) -> bool {
 /// определяется по манифесту Mojang. Модded: версия MC и installer берутся из manifest.json сервера.
 #[tauri::command]
 pub async fn install_start(app: AppHandle, state: State<'_, AppState>) -> Result<Json, ()> {
-    let server = match require_playable(&state) {
+    let server = match require_playable(&state).await {
         Ok(s) => s,
         Err(e) => return Ok(fail(e)),
     };
@@ -260,11 +262,17 @@ pub async fn install_start(app: AppHandle, state: State<'_, AppState>) -> Result
             return Ok(fail("В manifest.json нет раздела loader (installer загрузчика NeoForge). Добавь его и повтори."));
         };
         let loader = match LoaderSource::from_manifest(entry, &base) {
-            Ok(l) => l,
+            Ok(l) => l.with_catalog(server.loader_kind(), server.loader_version.as_deref()),
             Err(e) => return Ok(fail(e)),
         };
-        let mc_version = manifest.mc_version.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| server.mc_version.clone());
-        InstallTarget { mc_version, loader: Some(loader) }
+        // Версия Minecraft — из каталога серверов; расхождение с manifest.json — ошибка конфигурации (иначе установка
+        // закончится непонятной ошибкой поиска версии загрузчика).
+        if let Some(m) = manifest.mc_version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            if m != server.mc_version {
+                return Ok(fail(format!("Версия Minecraft в servers.json ({}) не совпадает с manifest.json ({m}). Исправь одну из них.", server.mc_version)));
+            }
+        }
+        InstallTarget { mc_version: server.mc_version.clone(), loader: Some(loader) }
     };
 
     let app2 = app.clone();
@@ -302,16 +310,20 @@ pub async fn reinstall_client(state: State<'_, AppState>) -> Result<Json, ()> {
     if state.game_running.load(Ordering::SeqCst) {
         return Ok(game_busy_error());
     }
+    // Переустановка удаляет клиент, а установить его заново можно только на доступном сервере — поэтому тот же допуск.
+    let server = match require_playable(&state).await {
+        Ok(s) => s,
+        Err(e) => return Ok(fail(e)),
+    };
     let Some(_busy) = state.try_busy() else { return Ok(busy_fail()) };
     // Удаляется только instance выбранного сервера; Java, шейдеры и настройки лаунчера остаются.
-    let server = state.selected_server();
     let dir = state.instance_dir_of(&server);
     if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
         if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
             return Ok(fail(e));
         }
     }
-    state.forget_instance_settings(&server.instance_id);
+    state.forget_instance_settings(&server.id);
     log::info!("[settings] Клиент «{}» удалён для переустановки", server.name);
     Ok(json!({ "ok": true }))
 }
@@ -332,7 +344,7 @@ pub async fn mods_sync(app: AppHandle, state: State<'_, AppState>, force: Option
     if dev && state.settings.get_bool("devDisableUpdates", false).await {
         return Ok(json!({ "ok": true, "updated": false, "msg": "Обновления отключены (DEV MODE)" }));
     }
-    let server = match require_playable(&state) {
+    let server = match require_playable(&state).await {
         Ok(s) => s,
         Err(e) => return Ok(fail(e)),
     };
@@ -356,8 +368,11 @@ pub async fn mods_sync(app: AppHandle, state: State<'_, AppState>, force: Option
     // понимает, что после обновления загрузчика нужно переустановить клиент.
     if let Some(entry) = manifest.loader.as_ref() {
         if let Ok(l) = LoaderSource::from_manifest(entry, &base) {
-            let mc = manifest.mc_version.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| server.mc_version.clone());
-            let _ = inst.set("installWanted", Value::String(install_key(&mc, &l.version))).await;
+            let l = l.with_catalog(server.loader_kind(), server.loader_version.as_deref());
+            if manifest.mc_version.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(|m| m != server.mc_version).unwrap_or(false) {
+                log::warn!("[sync] mcVersion в servers.json ({}) и manifest.json ({:?}) не совпадают", server.mc_version, manifest.mc_version);
+            }
+            let _ = inst.set("installWanted", Value::String(install_key(&server.mc_version, &l.version))).await;
         }
     }
 
@@ -603,7 +618,7 @@ pub async fn game_launch(
 
 async fn launch_inner(app: &AppHandle, state: &AppState, nickname: String) -> Result<Json, String> {
     // Играть можно только на активном сервере; адрес, instance и модпак берутся из servers.json.
-    let server = require_playable(state)?;
+    let server = require_playable(state).await?;
     if !tokio::fs::try_exists(state.launch_json()).await.unwrap_or(false) {
         return Err("Minecraft не установлен. Нажми «Установить».".into());
     }
@@ -704,7 +719,7 @@ async fn launch_inner(app: &AppHandle, state: &AppState, nickname: String) -> Re
     log::info!(
         "[game-launch] «{}» (instance {}): PID {:?}, Java {} (изолированная JRE {}), режим: {}",
         server.name,
-        server.instance_id,
+        server.id,
         pid,
         java.java_exe().display(),
         java.major(),
@@ -902,6 +917,39 @@ pub async fn server_ping(state: State<'_, AppState>, server_id: Option<String>) 
 // Подписанные обновления: latest.json из GitHub Releases (endpoints в tauri.conf.json), подпись проверяется
 // публичным ключом из конфигурации. Скачивание и установка выполняются плагином; сверка хеша/подписи обязательна.
 
+/// Проверяльщик обновлений. Адреса `latest.json` берутся из конфигурации плагина; если включён выбор маршрута до GitHub,
+/// каждый адрес заменяется списком рабочих маршрутов (плагин пробует их по порядку). Подпись артефакта проверяется
+/// публичным ключом при любом маршруте — зеркало здесь недоверенный транспорт.
+async fn build_updater(app: &AppHandle) -> std::result::Result<tauri_plugin_updater::Updater, String> {
+    use vilauncher_core::mirrors::{router, Need};
+    let configured: Vec<String> = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("endpoints"))
+        .and_then(|e| e.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let Some(router) = router().filter(|_| !configured.is_empty()) else {
+        return app.updater().map_err(|e| e.to_string());
+    };
+    let mut urls: Vec<tauri::Url> = Vec::new();
+    for ep in &configured {
+        for r in router.candidates_for(ep, Need::Verified).await {
+            if let Ok(u) = tauri::Url::parse(&r.url) {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+        }
+    }
+    if urls.is_empty() {
+        return app.updater().map_err(|e| e.to_string());
+    }
+    app.updater_builder().endpoints(urls).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())
+}
+
 /// Проверка обновления. Найденное сохраняется, чтобы `updater_install` ставил именно его.
 #[tauri::command]
 pub async fn updater_check(app: AppHandle, state: State<'_, AppState>) -> Result<Json, ()> {
@@ -910,7 +958,7 @@ pub async fn updater_check(app: AppHandle, state: State<'_, AppState>) -> Result
         log::info!("[update] devMode=true — проверка версии пропущена");
         return Ok(json!({ "hasUpdate": false, "local": local, "devMode": true }));
     }
-    let updater = match app.updater() {
+    let updater = match build_updater(&app).await {
         Ok(u) => u,
         Err(e) => {
             log::warn!("[update] обновления не настроены: {e}");
@@ -941,21 +989,46 @@ pub async fn updater_install(app: AppHandle, state: State<'_, AppState>) -> Resu
     if state.game_running.load(Ordering::SeqCst) {
         return Ok(fail("Закрой Minecraft перед обновлением лаунчера"));
     }
-    let Some(update) = state.pending_update.lock().await.take() else {
+    let Some(mut update) = state.pending_update.lock().await.take() else {
         return Ok(fail("Нет найденного обновления — сначала выполни проверку"));
     };
-    let (done, app2) = (std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)), app.clone());
-    let done2 = done.clone();
-    let res = update
-        .download_and_install(
-            move |chunk, total| {
-                let got = done2.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
-                let pct = total.filter(|t| *t > 0).map(|t| ((got as f64 / t as f64) * 100.0).min(100.0) as u64).unwrap_or(0);
-                let _ = app2.emit("launcher-dl-progress", json!({ "pct": pct, "downloaded": got, "total": total }));
-            },
-            || log::info!("[update] обновление скачано, подпись проверена — запускаю установку"),
-        )
-        .await;
+    // Маршрут до артефакта (если включён выбор маршрута): подпись проверяется независимо от маршрута.
+    let router = vilauncher_core::mirrors::router();
+    let original = update.download_url.to_string();
+    let mut route = None;
+    if let Some(r) = router.as_ref().filter(|r| r.handles(&original)) {
+        let resolved = r.resolve(&original, vilauncher_core::mirrors::Need::Verified).await;
+        if resolved.url != original {
+            if let Ok(u) = tauri::Url::parse(&resolved.url) {
+                log::info!("[update] артефакт через «{}»", resolved.name);
+                update.download_url = u;
+            }
+        }
+        route = Some(resolved);
+    }
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut res = Ok(());
+    for attempt in 0..2 {
+        done.store(0, Ordering::Relaxed);
+        let (done2, app2) = (done.clone(), app.clone());
+        res = update
+            .download_and_install(
+                move |chunk, total| {
+                    let got = done2.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
+                    let pct = total.filter(|t| *t > 0).map(|t| ((got as f64 / t as f64) * 100.0).min(100.0) as u64).unwrap_or(0);
+                    let _ = app2.emit("launcher-dl-progress", json!({ "pct": pct, "downloaded": got, "total": total }));
+                },
+                || log::info!("[update] обновление скачано, подпись проверена — запускаю установку"),
+            )
+            .await;
+        // Сбой маршрута — один раз пробуем следующий (подпись проверяется и там).
+        let (Err(e), Some(r), Some(cur), 0) = (&res, router.as_ref(), route.as_ref(), attempt) else { break };
+        log::warn!("[update] загрузка не удалась ({e}) — пробую другой маршрут");
+        let Some(alt) = r.failover(cur, &original, vilauncher_core::mirrors::Need::Verified) else { break };
+        let Ok(u) = tauri::Url::parse(&alt.url) else { break };
+        update.download_url = u;
+        route = Some(alt);
+    }
     match res {
         Ok(()) => {
             state.quitting.store(true, Ordering::SeqCst);
@@ -1245,7 +1318,7 @@ pub async fn defaults_reset(state: State<'_, AppState>, path: Option<String>) ->
     if state.game_running.load(Ordering::SeqCst) {
         return Ok(game_busy_error());
     }
-    let server = match require_playable(&state) {
+    let server = match require_playable(&state).await {
         Ok(s) => s,
         Err(e) => return Ok(fail(e)),
     };
@@ -1329,13 +1402,27 @@ pub async fn mod_config_write(state: State<'_, AppState>, path: String, text: St
 
 // ───────────────────────────── серверы и instance'ы ─────────────────────────────
 
-/// Карточка сервера для интерфейса: поля из servers.json + состояние instance'а.
+/// Карточка сервера для интерфейса: поля из servers.json + состояние instance'а и допуск к игре.
+/// Подписи статусов и причины блокировки на русском считает Rust (единый источник для всех экранов).
 async fn server_view(state: &AppState, s: &ServerCfg) -> Json {
+    let bypass = state.owner_bypass().await;
     let mut v = serde_json::to_value(s).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
+        let (playable, reason) = match s.access(bypass) {
+            Access::Allowed => (true, String::new()),
+            Access::Blocked(r) => (false, r),
+        };
         o.insert("installed".into(), json!(instance_installed(state, s).await));
         o.insert("selected".into(), json!(*state.selected.read().unwrap() == s.id));
-        o.insert("playable".into(), json!(s.can_play()));
+        o.insert("playable".into(), json!(playable));
+        o.insert("statusLabel".into(), json!(s.status_label()));
+        o.insert("blockedReason".into(), json!(reason));
+        o.insert("hasAddress".into(), json!(s.has_address()));
+        // время окончания статуса для отсчёта в интерфейсе (statusUntil, а при его отсутствии — openAt); допуск от него не зависит
+        o.insert("statusUntil".into(), json!(s.until()));
+        o.insert("loader".into(), json!(s.loader_kind()));
+        // открыт только благодаря режиму владельца — интерфейс показывает пометку
+        o.insert("ownerOverride".into(), json!(bypass && playable && s.status != vilauncher_core::servers::ServerStatus::Open));
     }
     v
 }
@@ -1347,7 +1434,7 @@ pub async fn list_servers(state: State<'_, AppState>) -> Result<Json, ()> {
     for s in &list {
         servers.push(server_view(&state, s).await);
     }
-    Ok(json!({ "ok": true, "selected": state.selected_server().id, "servers": servers }))
+    Ok(json!({ "ok": true, "selected": state.selected_server().id, "servers": servers, "ownerBypass": state.owner_bypass().await }))
 }
 
 /// Выбор сервера: дальше синк, установка, настройки и запуск работают с его instance'ом.
@@ -1362,7 +1449,7 @@ pub async fn select_server(state: State<'_, AppState>, id: String) -> Result<Jso
     }
     *state.selected.write().unwrap() = server.id.clone();
     let _ = state.settings.set("selectedServer", Value::String(server.id.clone())).await;
-    log::info!("[servers] выбран «{}» (instance {}, активен: {})", server.name, server.instance_id, server.active);
+    log::info!("[servers] выбран «{}» (instance {}, статус: {:?})", server.name, server.id, server.status);
     Ok(json!({ "ok": true, "server": server_view(&state, &server).await }))
 }
 
@@ -1393,7 +1480,7 @@ pub async fn refresh_servers_inner(app: &AppHandle) -> bool {
             if changed {
                 let selected = state.selected.read().unwrap().clone();
                 if !list.iter().any(|s| s.id == selected) {
-                    let fallback = list.iter().find(|s| s.active).or(list.first()).map(|s| s.id.clone()).unwrap_or_default();
+                    let fallback = list.iter().find(|s| s.status == vilauncher_core::servers::ServerStatus::Open).or(list.first()).map(|s| s.id.clone()).unwrap_or_default();
                     *state.selected.write().unwrap() = fallback;
                 }
                 *state.servers.write().unwrap() = list;
@@ -1413,4 +1500,30 @@ pub async fn refresh_servers_inner(app: &AppHandle) -> bool {
 pub async fn refresh_servers(app: AppHandle) -> Result<Json, ()> {
     let changed = refresh_servers_inner(&app).await;
     Ok(json!({ "ok": true, "changed": changed }))
+}
+
+// ───────────────────────────── режим владельца ─────────────────────────────
+// Для проверки закрытого сервера (maintenance / updating / coming / offline) до его открытия. Доступен только
+// никами из сборочного списка VILAUNCHER_OWNER_NICKS (не в публичном servers.json) или в отладочной сборке.
+// Это удобство владельца, а не защита: на игровой сервер пускает сам сервер.
+
+#[tauri::command]
+pub async fn owner_bypass_status(state: State<'_, AppState>) -> Result<Json, ()> {
+    let eligible = state.owner_eligible().await;
+    let enabled = state.settings.get_bool("ownerBypass", false).await;
+    Ok(json!({ "ok": true, "eligible": eligible, "enabled": enabled, "active": eligible && enabled }))
+}
+
+#[tauri::command]
+pub async fn owner_bypass_set(state: State<'_, AppState>, enabled: bool) -> Result<Json, ()> {
+    if enabled && !state.owner_eligible().await {
+        return Ok(fail("Режим владельца недоступен для этого ника или этой сборки"));
+    }
+    if state.game_running.load(Ordering::SeqCst) || state.busy.load(Ordering::SeqCst) {
+        return Ok(fail("Дождись завершения игры или синхронизации"));
+    }
+    Ok(match state.settings.set("ownerBypass", Value::Bool(enabled)).await {
+        Ok(()) => json!({ "ok": true, "active": enabled }),
+        Err(e) => fail(e),
+    })
 }
