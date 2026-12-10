@@ -6,14 +6,19 @@
       "name": "Create",
       "description": "Create + Aeronautics: механизмы, поезда и небо",
       "icon": "⚙",
+<<<<<<< HEAD
       "status": "open",
+=======
+      "status": "updating",
+>>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
       "mcVersion": "1.21.1",
       "loader": "neoforge",
       "type": "modded",
       "address": "subjects-emirates.gl.joinmc.link:25565",
       "manifestUrl": "https://raw.githubusercontent.com/ViPok137/ViLauncher/main",
       "subscription": false,
-      "order": 1
+      "order": 1,
+      "releaseAt": ""
     },
     {
       "id": "colonization",
@@ -27,7 +32,8 @@
       "address": "",
       "manifestUrl": "https://raw.githubusercontent.com/ViPok137/ViLauncher/main/servers/colonization",
       "subscription": false,
-      "order": 2
+      "order": 2,
+      "releaseAt": ""
     },
     {
       "id": "infection",
@@ -41,7 +47,8 @@
       "address": "",
       "manifestUrl": "https://raw.githubusercontent.com/ViPok137/ViLauncher/main/servers/infection",
       "subscription": false,
-      "order": 3
+      "order": 3,
+      "releaseAt": ""
     },
     {
       "id": "vanilla",
@@ -54,7 +61,9 @@
       "type": "vanilla",
       "address": "",
       "subscription": true,
-      "order": 4
+      "order": 4,
+      "statusUntil": "2027-02-05T10:00:00-05:00",
+      "releaseAt": "2027-02-05T10:00:00-05:00"
     }
   ]
 }
