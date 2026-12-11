@@ -2,19 +2,6 @@
 /* ViLauncher — сайт-витрина. Чистый JavaScript, без зависимостей, без аналитики и cookies. */
 
 /* ═══════════════════════════ НАСТРОЙКИ (меняются здесь) ═══════════════════════════ */
-<<<<<<< HEAD
-const VERSION = '0.5.0';   // ← Подставь актуальный тег релиза БЕЗ «v» (например '0.5.1').
-                           //   Если AUTO_VERSION = true, версия и ссылка подтянутся из GitHub сами; константа — запасной вариант.
-const REPO_URL = 'https://github.com/ViPok137/ViLauncher';
-const DOWNLOAD_URL = REPO_URL + '/releases/latest';   // всегда рабочая ссылка на последний релиз (страница релиза)
-const SETUP_NAME = 'ViLauncher_{version}_x64-setup.exe'; // шаблон имени установщика Tauri/NSIS
-const USE_DIRECT_DOWNLOAD = false;  // true → кнопка ведёт сразу на .exe: …/releases/latest/download/<SETUP_NAME>
-                                    //   (работает, только если VERSION совпадает с версией последнего релиза)
-const NEWS_URL = 'https://raw.githubusercontent.com/ViPok137/ViLauncher/main/NEWS.json';
-const API_LATEST_URL = 'https://api.github.com/repos/ViPok137/ViLauncher/releases/latest';
-const AUTO_VERSION = true;          // false → не обращаться к api.github.com, использовать только константы выше
-const NEWS_LIMIT = 3;               // сколько новостей показывать
-=======
 const VERSION = '0.0.0';   // ← Подставь актуальный тег релиза БЕЗ «v» (например '0.5.1').
                            //   Если AUTO_VERSION = true, версия и ссылка подтянутся из GitHub сами; константа — запасной вариант.
 const REPO_URL = 'https://github.com/ViPok137/ViLauncher';
@@ -28,16 +15,12 @@ const NEWS_MAX = 200;               // сколько записей можно 
 const SERVERS_LIMIT = 12;           // больше карточек не рисуем (защита от мусора в JSON)
 const ACCEPT_LEGACY_ACTIVE = true;  // переходный режим: если в записи нет status, но есть старое булево active → open/coming.
                                     //   Когда в servers.json у всех записей появится status — поставь false.
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 const FETCH_TIMEOUT_MS = 6000;      // ожидание ответа сети
 /* ══════════════════════════════════════════════════════════════════════════════════ */
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.-]+)?$/;
 const ASSET_URL_PREFIX = REPO_URL + '/releases/download/';
-<<<<<<< HEAD
-=======
 const RAW_PREFIX = 'https://raw.githubusercontent.com/ViPok137/ViLauncher/';   // единственный внешний источник иконок
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 
 const $ = (id) => document.getElementById(id);
 
@@ -76,11 +59,7 @@ async function fetchJson(url) {
 /* ───────────── Версия и ссылка скачивания ───────────── */
 async function initRelease() {
   // 1. Запасной вариант — константы: работает без сети и без JS-API.
-<<<<<<< HEAD
-  applyRelease(VERSION, USE_DIRECT_DOWNLOAD ? directUrl(VERSION) : DOWNLOAD_URL);
-=======
   applyRelease(VERSION, directUrl(VERSION));
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
   if (!AUTO_VERSION) return;
 
   // 2. Актуальный релиз у GitHub: точная версия и реальная ссылка на установщик.
@@ -88,19 +67,12 @@ async function initRelease() {
     const rel = await fetchJson(API_LATEST_URL);
     const version = String(rel.tag_name || '').replace(/^v/i, '');
     if (!VERSION_RE.test(version)) return;
-<<<<<<< HEAD
-    const asset = (Array.isArray(rel.assets) ? rel.assets : []).find((a) =>
-      a && typeof a.browser_download_url === 'string' &&
-      a.browser_download_url.startsWith(ASSET_URL_PREFIX) && /-setup\.exe$/i.test(a.browser_download_url));
-    applyRelease(version, asset ? asset.browser_download_url : DOWNLOAD_URL);
-=======
     const exes = (Array.isArray(rel.assets) ? rel.assets : []).filter((a) =>
       a && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith(ASSET_URL_PREFIX) &&
       /setup[^/]*\.exe$/i.test(a.browser_download_url));
     // Предпочитаем Tauri-имя *-setup.exe, затем любой *setup*.exe; иначе — прямая ссылка по шаблону SETUP_NAME
     const asset = exes.find((a) => /-setup\.exe$/i.test(a.browser_download_url)) || exes[0];
     applyRelease(version, asset ? asset.browser_download_url : directUrl(version));
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
   } catch (e) {
     /* нет сети / лимит GitHub API — остаются константы */
   }
@@ -119,12 +91,6 @@ function newsId(n) {
   return null;
 }
 
-<<<<<<< HEAD
-/**
- * Принимает массив записей или объект { news: [...] }; всё, что не строка, отбрасывается.
- * Порядок «сначала новые»: записи с числовым id — по убыванию id; записи без id — в обратном порядке файла
- * (считаем, что новое дописывают в конец). Затем берётся NEWS_LIMIT первых.
-=======
 function initHeroShot() {
   const btn = document.getElementById('hero-shot-open');
   const dlg = document.getElementById('shot-dialog');
@@ -143,7 +109,6 @@ initHeroShot();
  * Принимает массив записей или объект { news: [...] }; всё, что не строка, отбрасывается.
  * Порядок «сначала новые»: записи с числовым id — по убыванию id; записи без id — в обратном порядке файла
  * (считаем, что новое дописывают в конец). Возвращаются все записи (до NEWS_MAX): карточки берут первые NEWS_LIMIT, окно листает все.
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
  */
 function normalizeNews(data) {
   const list = Array.isArray(data) ? data : (data && Array.isArray(data.news) ? data.news : []);
@@ -153,14 +118,6 @@ function normalizeNews(data) {
   const withId = entries.filter((e) => e.id !== null).sort((x, y) => y.id - x.id || x.i - y.i);
   const noId = entries.filter((e) => e.id === null).reverse();
   return [...withId, ...noId]
-<<<<<<< HEAD
-    .slice(0, NEWS_LIMIT)
-    .map(({ n }) => ({
-      date: clip(typeof n.date === 'string' || typeof n.date === 'number' ? n.date : '', 40),
-      title: clip(n.title, 120),
-      body: clip(typeof n.body === 'string' ? n.body : '', 260),
-    }));
-=======
     .slice(0, NEWS_MAX)
     .map(({ n }) => {
       const raw = typeof n.body === 'string' ? n.body : '';
@@ -172,7 +129,6 @@ function normalizeNews(data) {
         full: full.length > 2000 ? full.slice(0, 1999).trimEnd() + '…' : full,   // для окна
       };
     });
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 }
 
 /** Рендер только через textContent — HTML из NEWS.json никогда не выполняется. */
@@ -190,14 +146,6 @@ function renderNews(items) {
   return true;
 }
 
-<<<<<<< HEAD
-async function initNews() {
-  const status = $('news-status');
-  try {
-    const items = normalizeNews(await fetchJson(NEWS_URL));
-    if (renderNews(items)) {
-      if (status) status.textContent = 'Последние записи из репозитория проекта.';
-=======
 async function initNews(setNews) {
   const status = $('news-status');
   try {
@@ -207,7 +155,6 @@ async function initNews(setNews) {
       if (status) status.textContent = items.length > NEWS_LIMIT
         ? 'Последние записи из репозитория проекта. Откройте любую — и листайте до самых старых (всего ' + items.length + ').'
         : 'Последние записи из репозитория проекта.';
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
     } else if (status) {
       status.textContent = 'Свежих записей пока нет — ниже последние известные новости.';
     }
@@ -238,8 +185,6 @@ function initScreenshots() {
   }
 }
 
-<<<<<<< HEAD
-=======
 /* ───────────── Каталог серверов (servers.json, контракт v1) ─────────────
    Источник истины о том, можно ли зайти, — поле status из JSON. Сайт ничего не пингует и не хранит.
    Всё выводится через textContent; адрес на странице не показывается (его подставляет лаунчер). */
@@ -408,7 +353,6 @@ async function initServers(refreshModal) {
   }
 }
 
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 /* ───────────── Карточки серверов → модальное окно ─────────────
    Содержимое окна читается из самих карточек .srv и выводится только через textContent. */
 const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -417,8 +361,6 @@ const SLIDE_MS = REDUCED_MOTION ? 0 : 180;   // смена сервера вну
 const SWIPE_MIN_PX = 48;                     // минимальный сдвиг пальца для листания
 const HINT_ON = 'Установи лаунчер, выбери этот сервер в списке и нажми «Играть». Адрес подставится сам.';
 const HINT_OFF = 'Сервер пока закрыт: карточка уже есть в лаунчере, а доступ откроется позже. Следи за новостями.';
-<<<<<<< HEAD
-=======
 const HINTS = {
   open: HINT_ON,
   coming: HINT_OFF,
@@ -428,21 +370,10 @@ const HINTS = {
   noaddress: 'Адрес сервера пока не опубликован, поэтому подключиться нельзя. Следи за новостями.',
   unknown: 'Статус сервера неизвестен, поэтому подключиться не получится. Загляни позже.',
 };
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 
 function readServerCard(card) {
   const text = (sel) => { const el = card.querySelector(sel); return el ? el.textContent.trim() : ''; };
   return {
-<<<<<<< HEAD
-    icon: text('.srv__ic'),
-    title: text('h3'),
-    version: text('.srv__ver'),
-    description: text('p:not(.srv__ver)'),
-    active: card.classList.contains('srv--on'),
-    badges: [...card.querySelectorAll('.badge')].map((b) => ({
-      text: b.textContent.trim(),
-      kind: ['ok', 'soon', 'sub'].find((k) => b.classList.contains('badge--' + k)) || 'soon',
-=======
     icon: card.dataset.glyph || text('.srv__ic'),
     title: text('h3'),
     version: text('.srv__ver'),
@@ -455,40 +386,11 @@ function readServerCard(card) {
       text: b.textContent.trim(),
       kind: ['ok', 'soon', 'warn', 'busy', 'off', 'sub'].find((k) => b.classList.contains('badge--' + k)) || 'soon',
       until: b.dataset.until || '',
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
     })),
   };
 }
 
 function initServerModal() {
-<<<<<<< HEAD
-  const dialog = $('srv-modal');
-  const cards = [...document.querySelectorAll('#servers .srv')];
-  if (!dialog || typeof dialog.showModal !== 'function' || !cards.length) return; // без поддержки <dialog> карточки остаются обычными
-
-  const view = $('mdl-view'), dots = $('mdl-dots');
-  let index = 0, opener = null, animating = false, closing = false, touchX = 0, touchY = 0;
-
-  // Точки-индикаторы (кнопки)
-  const dotButtons = cards.map((card, i) => {
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'mdl__dot';
-    b.setAttribute('aria-label', 'Сервер ' + (i + 1) + ' из ' + cards.length + ': ' + readServerCard(card).title);
-    b.addEventListener('click', () => go(i));
-    dots.append(b);
-    return b;
-  });
-
-  function fill(i) {
-    const d = readServerCard(cards[i]);
-    $('mdl-icon').textContent = d.icon;
-    $('mdl-ver').textContent = d.version;
-    $('mdl-title').textContent = d.title;
-    $('mdl-desc').textContent = d.description;
-    $('mdl-hint').textContent = d.active ? HINT_ON : HINT_OFF;
-    view.dataset.state = d.active ? 'on' : 'off';
-    $('mdl-badges').replaceChildren(...d.badges.map((b) => {
-=======
   const dialog = $('srv-modal'), list = $('servers-list');
   if (!dialog || !list || typeof dialog.showModal !== 'function') return () => {}; // без поддержки <dialog> карточки остаются обычными
 
@@ -532,7 +434,6 @@ function initServerModal() {
     view.dataset.state = d.active ? 'on' : 'off';
     $('mdl-badges').replaceChildren(...d.badges.map((b) => {
       if (b.until) return timerBadge(Number(b.until));   // таймер в окне тоже тикает
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
       const span = document.createElement('span');
       span.className = 'badge badge--' + b.kind;
       span.textContent = b.text;
@@ -612,20 +513,6 @@ function initServerModal() {
   }, { passive: true });
   window.addEventListener('pagehide', () => document.documentElement.classList.remove('modal-open'));
 
-<<<<<<< HEAD
-  // Карточки становятся кнопками: клик, Enter и Пробел
-  cards.forEach((card, i) => {
-    const title = readServerCard(card).title;
-    card.tabIndex = 0;
-    card.setAttribute('role', 'button');
-    card.setAttribute('aria-haspopup', 'dialog');
-    card.setAttribute('aria-label', title + ': подробнее');
-    card.addEventListener('click', () => open(i, card));
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); open(i, card); }
-    });
-  });
-=======
   // Клик, Enter и Пробел на карточке — делегированием, чтобы работало и с карточками, которые заменил каталог
   list.addEventListener('click', (e) => {
     const card = e.target.closest('.srv'), i = cards.indexOf(card);
@@ -757,22 +644,15 @@ function initNewsModal() {
 
   setItems();
   return setItems;
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 }
 
 /* ───────────── Старт ───────────── */
 function init() {
   const year = $('year'); if (year) year.textContent = String(new Date().getFullYear());
   initRelease();
-<<<<<<< HEAD
-  initNews();
-  initScreenshots();
-  initServerModal();
-=======
   initNews(initNewsModal());
   initScreenshots();
   setInterval(tickTimers, 1000);
   initServers(initServerModal());   // сначала модалка на запасных карточках из HTML, затем каталог подменяет их и обновляет модалку
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
 }
 init();
