@@ -6,11 +6,7 @@
       "name": "Create",
       "description": "Create + Aeronautics: механизмы, поезда и небо",
       "icon": "⚙",
-<<<<<<< HEAD
-      "status": "open",
-=======
       "status": "updating",
->>>>>>> 757feec1beb6978f4dbdc37cfd9b2f180c7a35b7
       "mcVersion": "1.21.1",
       "loader": "neoforge",
       "type": "modded",
