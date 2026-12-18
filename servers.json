@@ -47,6 +47,21 @@
       "releaseAt": ""
     },
     {
+      "id": "kenshi",
+      "name": "KENSHICRAFT",
+      "description": "Сборка которая основана на игре Kenshi",
+      "icon": "",
+      "status": "coming",
+      "mcVersion": "1.20.1",
+      "loader": "forge",
+      "type": "modded",
+      "address": "",
+      "manifestUrl": "https://raw.githubusercontent.com/ViPok137/ViLauncher/main/servers/kenshicraft",
+      "subscription": false,
+      "order": 4,
+      "releaseAt": ""
+    },
+    {
       "id": "vanilla",
       "name": "Ваниль",
       "description": "Закрытая ваниль: всегда последняя версия Minecraft, без модов",
@@ -57,7 +72,7 @@
       "type": "vanilla",
       "address": "",
       "subscription": true,
-      "order": 4,
+      "order": 5,
       "statusUntil": "2027-02-05T10:00:00-05:00",
       "releaseAt": "2027-02-05T10:00:00-05:00"
     }
