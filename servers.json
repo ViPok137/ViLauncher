@@ -50,7 +50,7 @@
       "id": "kenshi",
       "name": "KENSHICRAFT",
       "description": "Сборка которая основана на игре Kenshi",
-      "icon": "",
+      "icon": "assets/servers_icon/kenshi.png",
       "status": "coming",
       "mcVersion": "1.20.1",
       "loader": "forge",
