@@ -23,8 +23,10 @@
 | `index.html` | вся страница: hero, скачивание, возможности, серверы (с окном подробностей), новости, футер |
 | `css/styles.css` | стили (тёмная игровая тема, адаптив, `prefers-reduced-motion`) |
 | `js/main.js` | версия и ссылка на скачивание, новости, окно серверов, скриншоты, год в футере |
-| `assets/icon.png` | иконка лаунчера (из `assets/icon.png` репозитория) |
-| `assets/og-cover.png` | обложка 1200×630 для ссылок в соцсетях (Open Graph / Twitter Card) |
+| `assets/favicon.ico` | значок вкладки (16/32/48 px) — генерируется из `assets/icon.png` в корне репозитория |
+| `assets/apple-touch-icon.png` | 180×180, значок для главного экрана iOS (непрозрачный фон сайта) — генерируется |
+| `assets/icon-64.png` | иконка в шапке сайта (32 px, 2x) — генерируется |
+| `assets/og-cover.png` | обложка 1200×630 для ссылок в соцсетях (Open Graph / Twitter Card) — генерируется с флагом `--og` |
 | `assets/screenshot-1.png`, `screenshot-2.png` | *необязательно*: реальные скриншоты лаунчера (см. ниже) |
 | `.nojekyll` | отключает Jekyll, чтобы Pages отдавал файлы как есть |
 
@@ -58,11 +60,24 @@
 Положи реальные файлы `docs/assets/screenshot-1.png` и/или `docs/assets/screenshot-2.png` — секция «Как это выглядит» появится сама.
 Пока файлов нет, секция скрыта; выдуманных картинок на сайте нет.
 
+## Иконки и обложка: генерация
+
+Мастер-изображение — `assets/icon.png` в корне репозитория (256×256, его же использует лаунчер); скрипт его только читает.
+Все файлы выше, помеченные «генерируется», собирает `scripts/build-site-icons.py` (нужен Pillow: `pip install pillow`):
+
+```
+python scripts/build-site-icons.py        # favicon.ico, apple-touch-icon.png, icon-64.png
+python scripts/build-site-icons.py --og   # + og-cover.png (нужен шрифт Inter / Segoe UI / Open Sans)
+```
+
+Пересобирай после замены `assets/icon.png`. Пути в `index.html` относительные (`assets/…`), поэтому работают и локально, и под `/ViLauncher/` на Pages.
+Соцсети кэшируют обложку по адресу: после обновления `og-cover.png` сбрось кэш (Facebook Sharing Debugger, Telegram `@WebPageBot`; Discord обновит сам через некоторое время).
+
 ## Обложка для соцсетей
 
 В `<head>` заданы `canonical`, `og:*` и `twitter:card=summary_large_image` с теми же заголовком, описанием и картинкой.
 Поля `twitter:site` и `twitter:creator` намеренно не заданы — у проекта нет аккаунта в X/Twitter.
-Обложка `assets/og-cover.png` (1200×630) — снимок верха страницы. Чтобы обновить: открой сайт в окне 1200×630 и сохрани скриншот под тем же именем.
+Обложка `assets/og-cover.png` (1200×630): логотип и название на фоне в стиле сайта; собирается скриптом (см. выше). Скриншот лаунчера лежит отдельно: `assets/launcher-shot.png`.
 
 ## Новости
 
